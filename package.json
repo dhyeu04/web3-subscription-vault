@@ -1,0 +1,31 @@
+{
+  "name": "web3-subscription-vault",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Web3 Subscription Vault — Recurring Pull-Payment Protocol & CIP-68 Dynamic Membership NFT on Cardano Preprod",
+  "workspaces": [
+    "offchain",
+    "scripts",
+    "frontend"
+  ],
+  "scripts": {
+    "dev": "npm -w frontend run dev",
+    "build": "npm -w frontend run build",
+    "start": "npm -w frontend run start",
+    "test": "npm -w offchain run test",
+    "test:offchain": "npm -w offchain run test",
+    "contract:check": "cd onchain && aiken check",
+    "contract:build": "cd onchain && aiken build --trace-level silent",
+    "setup:protocol": "npm -w scripts run setup",
+    "demo:preprod": "npm -w scripts run demo",
+    "stop:oracle": "npm -w scripts run stop"
+  },
+  "dependencies": {
+    "@meshsdk/core": "^1.9.1"
+  },
+  "devDependencies": {
+    "tsx": "^4.21.0",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1"
+  }
+}

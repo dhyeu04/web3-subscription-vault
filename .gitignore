@@ -1,0 +1,24 @@
+# Dependencies
+node_modules/
+.pnp/
+
+# Next.js
+frontend/.next/
+frontend/out/
+
+# Aiken build artifacts (keep plutus.json committed for reproducible off-chain/frontend builds)
+onchain/build/
+onchain/artifacts/
+
+# Environment & secrets
+.env
+.env.local
+.env*.local
+scripts/.env
+frontend/.env.local
+frontend/.env
+
+# Deployment runtime state (optional keep template only)
+*.log
+.DS_Store
+Thumbs.db

@@ -1,0 +1,26 @@
+{
+  "name": "@subvault/offchain",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "import": "./src/index.ts",
+      "types": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "@meshsdk/core": "^1.9.1"
+  },
+  "devDependencies": {
+    "@meshsdk/core-cst": "^1.9.1",
+    "fast-check": "^4.7.0",
+    "vitest": "^3.1.1"
+  }
+}

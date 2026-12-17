@@ -5,6 +5,7 @@ node_modules/
 # Next.js
 frontend/.next/
 frontend/out/
+*.tsbuildinfo
 
 # Aiken build artifacts (keep plutus.json committed for reproducible off-chain/frontend builds)
 onchain/build/

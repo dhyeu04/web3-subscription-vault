@@ -18,6 +18,7 @@
     "contract:build": "cd onchain && aiken build --trace-level silent",
     "setup:protocol": "npm -w scripts run setup",
     "demo:preprod": "npm -w scripts run demo",
+    "proof:perfect": "npm -w scripts run proof:perfect",
     "stop:oracle": "npm -w scripts run stop"
   },
   "dependencies": {

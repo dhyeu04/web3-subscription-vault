@@ -6,10 +6,11 @@ import {
   CheckCircle2,
   Clock,
   Layers,
+  Loader2,
   ShieldAlert,
   Zap,
 } from "lucide-react";
-import type { BlockfrostProvider } from "@meshsdk/core";
+import { deserializeAddress, type BlockfrostProvider } from "@meshsdk/core";
 import {
   batchCollectTx,
   formatAda,
@@ -20,7 +21,7 @@ import {
   type VaultStatus,
 } from "@subvault/offchain";
 import { useWallet } from "@/context/WalletContext";
-import { createPreprodTxBuilder } from "@/lib/provider";
+import { createPreprodTxBuilder, getPreprodNowMs } from "@/lib/provider";
 
 interface ProviderDashboardProps {
   provider: BlockfrostProvider | null;
@@ -28,10 +29,11 @@ interface ProviderDashboardProps {
   vaults: SubscriptionVault[];
   nowMs: number;
   busyAction: string | null;
+  pendingUtxoKeys: Set<string>;
   runProtectedTx: (
     actionKey: string,
     actionLabel: string,
-    executor: () => Promise<{ txHash: string; detail?: string }>
+    executor: () => Promise<{ txHash: string; detail?: string; spentUtxoKeys?: string[] }>
   ) => Promise<boolean>;
 }
 
@@ -43,17 +45,22 @@ export function ProviderDashboard({
   vaults,
   nowMs,
   busyAction,
+  pendingUtxoKeys,
   runProtectedTx,
 }: ProviderDashboardProps) {
   const { wallet, connected, address, networkError } = useWallet();
   const [filter, setFilter] = useState<FilterType>("ALL");
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
 
-  const isProviderWallet = Boolean(
-    connected &&
-      config &&
-      address.toLowerCase() === config.providerAddress.toLowerCase()
-  );
+  const isProviderWallet = useMemo(() => {
+    if (!connected || !config || !address) return false;
+    if (address.toLowerCase() === config.providerAddress.toLowerCase()) return true;
+    try {
+      return deserializeAddress(address).pubKeyHash === config.providerPubKeyHash;
+    } catch {
+      return false;
+    }
+  }, [connected, config, address]);
 
   const canCharge = Boolean(
     isProviderWallet && wallet && provider && config && !networkError
@@ -67,13 +74,21 @@ export function ProviderDashboard({
     return { active, dueReady, dueLow, collectibleLovelace };
   }, [vaults]);
 
-  // Ensure selected IDs only ever include currently DUE_READY vaults
+  // Ensure selected IDs only ever include currently DUE_READY and non-pending vaults
+  const selectableReadyVaults = useMemo(
+    () =>
+      stats.dueReady.filter(
+        (v) => !pendingUtxoKeys.has(`${v.utxo.input.txHash}#${v.utxo.input.outputIndex}`)
+      ),
+    [stats.dueReady, pendingUtxoKeys]
+  );
+
   const validSelectedVaults = useMemo(() => {
-    const readyMap = new Map(stats.dueReady.map((v) => [v.memberId, v]));
+    const readyMap = new Map(selectableReadyVaults.map((v) => [v.memberId, v]));
     return selectedIds
       .map((id) => readyMap.get(id))
       .filter((v): v is SubscriptionVault => Boolean(v));
-  }, [selectedIds, stats.dueReady]);
+  }, [selectedIds, selectableReadyVaults]);
 
   const selectedRevenue = useMemo(
     () => validSelectedVaults.reduce((sum, v) => sum + v.nextCycleFee, 0n),
@@ -92,30 +107,34 @@ export function ProviderDashboard({
   };
 
   const selectAllReady = () => {
-    setSelectedIds(stats.dueReady.map((v) => v.memberId));
+    setSelectedIds(selectableReadyVaults.map((v) => v.memberId));
   };
 
   const selectExactlyThree = () => {
-    setSelectedIds(stats.dueReady.slice(0, 3).map((v) => v.memberId));
+    setSelectedIds(selectableReadyVaults.slice(0, 3).map((v) => v.memberId));
   };
 
   const handleSingleCharge = async (vault: SubscriptionVault) => {
     if (!canCharge || !wallet || !provider || !config) return;
+    const utxoKey = `${vault.utxo.input.txHash}#${vault.utxo.input.outputIndex}`;
     await runProtectedTx(
       `charge-${vault.memberId}`,
       `Thu phí đơn Member #${vault.memberId}`,
       async () => {
         const tb = createPreprodTxBuilder(provider);
+        const chainNow = await getPreprodNowMs(provider);
         const { unsignedTx, feeCharged, newCycles } = await singleChargeTx(
           tb,
           wallet,
           config,
-          vault
+          vault,
+          chainNow
         );
         const signed = await wallet.signTx(unsignedTx);
         const txHash = await wallet.submitTx(signed);
         return {
           txHash,
+          spentUtxoKeys: [utxoKey],
           detail: `Đã thu ${formatAda(feeCharged, 0)} ADA từ Member #${vault.memberId} (Kỳ #${newCycles}) và tự động cập nhật metadata CIP-68.`,
         };
       }
@@ -127,21 +146,27 @@ export function ProviderDashboard({
       return;
     }
     const targetVaults = [...validSelectedVaults];
+    const spentKeys = targetVaults.map(
+      (v) => `${v.utxo.input.txHash}#${v.utxo.input.outputIndex}`
+    );
     const ok = await runProtectedTx(
       "batch-collect",
       `Batch Collect ${targetVaults.length} gói (Withdraw-Zero)`,
       async () => {
         const tb = createPreprodTxBuilder(provider);
+        const chainNow = await getPreprodNowMs(provider);
         const { unsignedTx, totalFeeLovelace, chargedCount } = await batchCollectTx(
           tb,
           wallet,
           config,
-          targetVaults
+          targetVaults,
+          chainNow
         );
         const signed = await wallet.signTx(unsignedTx);
         const txHash = await wallet.submitTx(signed);
         return {
           txHash,
+          spentUtxoKeys: spentKeys,
           detail: `Đã thu gộp ${chargedCount} gói thuê bao trong 1 giao dịch Withdraw-Zero duy nhất — tổng doanh thu ${formatAda(totalFeeLovelace, 0)} ADA!`,
         };
       }
@@ -335,7 +360,9 @@ export function ProviderDashboard({
                 </tr>
               ) : (
                 filteredVaults.map((v) => {
-                  const isReady = v.status === "DUE_READY";
+                  const utxoKey = `${v.utxo.input.txHash}#${v.utxo.input.outputIndex}`;
+                  const isPending = pendingUtxoKeys.has(utxoKey);
+                  const isReady = v.status === "DUE_READY" && !isPending;
                   const isSelected = validSelectedVaults.some((s) => s.memberId === v.memberId);
                   const remainingMs = v.nextDue - nowMs;
 
@@ -426,16 +453,23 @@ export function ProviderDashboard({
                         )}
                       </td>
                       <td className="px-4 py-3.5 text-right">
-                        <button
-                          type="button"
-                          disabled={!canCharge || !isReady || busyAction !== null}
-                          onClick={() => handleSingleCharge(v)}
-                          className="rounded-xl bg-emerald-500/20 px-3.5 py-2 text-xs font-bold text-emerald-200 ring-1 ring-emerald-500/35 transition hover:bg-emerald-500/30 disabled:cursor-not-allowed disabled:opacity-40"
-                        >
-                          {busyAction === `charge-${v.memberId}`
-                            ? "Đang thu..."
-                            : "Thu phí đơn"}
-                        </button>
+                        {isPending ? (
+                          <span className="inline-flex items-center gap-1.5 rounded-xl border border-sky-500/35 bg-sky-500/15 px-3 py-2 text-xs font-semibold text-sky-200">
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            <span>Đang xác nhận...</span>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={!canCharge || !isReady || busyAction !== null}
+                            onClick={() => handleSingleCharge(v)}
+                            className="rounded-xl bg-emerald-500/20 px-3.5 py-2 text-xs font-bold text-emerald-200 ring-1 ring-emerald-500/35 transition hover:bg-emerald-500/30 disabled:cursor-not-allowed disabled:opacity-40"
+                          >
+                            {busyAction === `charge-${v.memberId}`
+                              ? "Đang thu..."
+                              : "Thu phí đơn"}
+                          </button>
+                        )}
                       </td>
                     </tr>
                   );

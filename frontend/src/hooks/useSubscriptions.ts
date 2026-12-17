@@ -28,6 +28,7 @@ export function useSubscriptions() {
   const [loading, setLoading] = useState(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [pendingUtxoKeys, setPendingUtxoKeys] = useState<Set<string>>(() => new Set());
   const [notification, setNotification] = useState<TxNotification | null>(null);
 
   // Strict ref-based mutex to guarantee double-click protection even within the same React tick
@@ -49,6 +50,18 @@ export function useSubscriptions() {
       ]);
       setOracle(oracleState);
       setRawVaults(vaults);
+      // Automatically clear pending UTxO locks once those UTxOs are spent/replaced on-chain
+      setPendingUtxoKeys((prev) => {
+        if (prev.size === 0) return prev;
+        const liveKeys = new Set(
+          vaults.map((v) => `${v.utxo.input.txHash}#${v.utxo.input.outputIndex}`)
+        );
+        const stillPending = new Set<string>();
+        for (const k of prev) {
+          if (liveKeys.has(k)) stillPending.add(k);
+        }
+        return stillPending.size === prev.size ? prev : stillPending;
+      });
     } catch (err) {
       setNotification({
         type: "error",
@@ -95,7 +108,12 @@ export function useSubscriptions() {
     async <T,>(
       actionKey: string,
       actionLabel: string,
-      executor: () => Promise<{ txHash: string; result?: T; detail?: string }>
+      executor: () => Promise<{
+        txHash: string;
+        result?: T;
+        detail?: string;
+        spentUtxoKeys?: string[];
+      }>
     ): Promise<boolean> => {
       if (txLockRef.current) {
         return false;
@@ -109,7 +127,14 @@ export function useSubscriptions() {
       });
 
       try {
-        const { txHash, detail } = await executor();
+        const { txHash, detail, spentUtxoKeys } = await executor();
+        if (spentUtxoKeys && spentUtxoKeys.length > 0) {
+          setPendingUtxoKeys((prev) => {
+            const next = new Set(prev);
+            for (const k of spentUtxoKeys) next.add(k);
+            return next;
+          });
+        }
         setNotification({
           type: "success",
           title: `${actionLabel} thành công!`,
@@ -118,11 +143,15 @@ export function useSubscriptions() {
             "Giao dịch đã được gửi lên mạng Cardano Preprod. Trạng thái sẽ tự động cập nhật sau ~20s khi block xác nhận.",
           txHash,
         });
-        // Refresh wallet & chain state after short delay
+        // Poll chain refresh at 5s and 20s to clear pending locks promptly after confirmation
         setTimeout(() => {
           refreshWallet().catch(() => {});
           refreshChainData().catch(() => {});
-        }, 4_000);
+        }, 5_000);
+        setTimeout(() => {
+          refreshWallet().catch(() => {});
+          refreshChainData().catch(() => {});
+        }, 20_000);
         return true;
       } catch (err) {
         setNotification({
@@ -147,6 +176,7 @@ export function useSubscriptions() {
     nowMs,
     loading,
     busyAction,
+    pendingUtxoKeys,
     notification,
     clearNotification: () => setNotification(null),
     refreshChainData,

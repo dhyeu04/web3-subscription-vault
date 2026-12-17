@@ -21,20 +21,22 @@ import {
 } from "@subvault/offchain";
 import type { BlockfrostProvider } from "@meshsdk/core";
 import { useWallet } from "@/context/WalletContext";
-import { createPreprodTxBuilder } from "@/lib/provider";
+import { createPreprodTxBuilder, getPreprodNowMs } from "@/lib/provider";
 import { MembershipCard } from "./MembershipCard";
 
 interface SubscriberPortalProps {
   provider: BlockfrostProvider | null;
   config: ProtocolConfig | null;
   oracle: OracleState | null;
+  allVaults: SubscriptionVault[];
   myVaults: SubscriptionVault[];
   nowMs: number;
   busyAction: string | null;
+  pendingUtxoKeys: Set<string>;
   runProtectedTx: (
     actionKey: string,
     actionLabel: string,
-    executor: () => Promise<{ txHash: string; detail?: string }>
+    executor: () => Promise<{ txHash: string; detail?: string; spentUtxoKeys?: string[] }>
   ) => Promise<boolean>;
 }
 
@@ -42,17 +44,27 @@ export function SubscriberPortal({
   provider,
   config,
   oracle,
+  allVaults,
   myVaults,
   nowMs,
   busyAction,
+  pendingUtxoKeys,
   runProtectedTx,
 }: SubscriberPortalProps) {
   const { wallet, connected, networkError } = useWallet();
   const [prepaidAda, setPrepaidAda] = useState("30");
   const [searchIdInput, setSearchIdInput] = useState("");
-  const [searchedVault, setSearchedVault] = useState<SubscriptionVault | null>(null);
+  const [searchedFallbackVault, setSearchedFallbackVault] =
+    useState<SubscriptionVault | null>(null);
+  const [searchedMemberId, setSearchedMemberId] = useState<number | null>(null);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [searching, setSearching] = useState(false);
+
+  // Always keep searched Vault live-synced with `allVaults` so TopUp never reuses a stale UTxO
+  const searchedVault =
+    searchedMemberId !== null
+      ? allVaults.find((v) => v.memberId === searchedMemberId) ?? searchedFallbackVault
+      : null;
 
   const canTransact = Boolean(connected && wallet && provider && config && !networkError);
   const parsedPrepaid = Number(prepaidAda);
@@ -68,13 +80,17 @@ export function SubscriberPortal({
     if (prepaidLovelace < MIN_VAULT_LOVELACE) return;
 
     await runProtectedTx("subscribe", `Đăng ký Member #${oracle.nextMemberId}`, async () => {
-      const tb = createPreprodTxBuilder(provider);
+      const [tb, chainNow] = [
+        createPreprodTxBuilder(provider),
+        await getPreprodNowMs(provider),
+      ];
       const { unsignedTx, memberId } = await subscribeTx(
         tb,
         wallet,
         config,
         oracle,
-        prepaidLovelace
+        prepaidLovelace,
+        chainNow
       );
       const signed = await wallet.signTx(unsignedTx);
       const txHash = await wallet.submitTx(signed);
@@ -88,6 +104,7 @@ export function SubscriberPortal({
   const handleTopUp = async (vault: SubscriptionVault, addedAda: number) => {
     if (!canTransact || !wallet || !provider || !config) return;
     const addedLovelace = BigInt(Math.round(addedAda * 1_000_000));
+    const utxoKey = `${vault.utxo.input.txHash}#${vault.utxo.input.outputIndex}`;
 
     await runProtectedTx(
       `topup-${vault.memberId}`,
@@ -99,6 +116,7 @@ export function SubscriberPortal({
         const txHash = await wallet.submitTx(signed);
         return {
           txHash,
+          spentUtxoKeys: [utxoKey],
           detail: `Đã nạp thêm ${addedAda} ADA vào Vault Member #${vault.memberId} và bảo toàn nguyên vẹn thẻ CIP-68 (100).`,
         };
       }
@@ -107,6 +125,7 @@ export function SubscriberPortal({
 
   const handleCancel = async (vault: SubscriptionVault) => {
     if (!canTransact || !wallet || !provider || !config) return;
+    const utxoKey = `${vault.utxo.input.txHash}#${vault.utxo.input.outputIndex}`;
 
     await runProtectedTx(
       `cancel-${vault.memberId}`,
@@ -118,6 +137,7 @@ export function SubscriberPortal({
         const txHash = await wallet.submitTx(signed);
         return {
           txHash,
+          spentUtxoKeys: [utxoKey],
           detail: `Đã đốt cặp thẻ CIP-68 (100 & 222) của Member #${vault.memberId} và hoàn ${formatAda(vault.lovelace)} ADA về ví của bạn.`,
         };
       }
@@ -130,7 +150,8 @@ export function SubscriberPortal({
     const id = Number(searchIdInput.trim());
     if (!Number.isInteger(id) || id < 1) {
       setSearchError("Vui lòng nhập số thứ tự thẻ hợp lệ (ví dụ: 1, 2, 3...).");
-      setSearchedVault(null);
+      setSearchedMemberId(null);
+      setSearchedFallbackVault(null);
       return;
     }
     setSearching(true);
@@ -139,12 +160,14 @@ export function SubscriberPortal({
       const found = await fetchVaultByMemberId(provider, config, id, Date.now());
       if (!found) {
         setSearchError(`Không tìm thấy Vault đang hoạt động cho Member #${id}.`);
-        setSearchedVault(null);
+        setSearchedMemberId(null);
+        setSearchedFallbackVault(null);
       } else {
-        setSearchedVault(found);
+        setSearchedMemberId(found.memberId);
+        setSearchedFallbackVault(found);
       }
     } catch {
-      setSearchError("Lỗi truy vấn Blockfrost. Vui lòng thử lại.");
+      setSearchError("Lỗi truy vấn Preprod Provider. Vui lòng thử lại.");
     } finally {
       setSearching(false);
     }
@@ -348,17 +371,21 @@ export function SubscriberPortal({
           </div>
         ) : (
           <div className="grid gap-5 lg:grid-cols-2">
-            {myVaults.map((vault) => (
-              <MembershipCard
-                key={vault.memberId}
-                vault={vault}
-                nowMs={nowMs}
-                isOwner={true}
-                busyAction={busyAction}
-                onTopUp={handleTopUp}
-                onCancel={handleCancel}
-              />
-            ))}
+            {myVaults.map((vault) => {
+              const utxoKey = `${vault.utxo.input.txHash}#${vault.utxo.input.outputIndex}`;
+              return (
+                <MembershipCard
+                  key={vault.memberId}
+                  vault={vault}
+                  nowMs={nowMs}
+                  isOwner={true}
+                  busyAction={busyAction}
+                  isPending={pendingUtxoKeys.has(utxoKey)}
+                  onTopUp={handleTopUp}
+                  onCancel={handleCancel}
+                />
+              );
+            })}
           </div>
         )}
       </section>
@@ -406,6 +433,9 @@ export function SubscriberPortal({
               nowMs={nowMs}
               isOwner={myVaults.some((v) => v.memberId === searchedVault.memberId)}
               busyAction={busyAction}
+              isPending={pendingUtxoKeys.has(
+                `${searchedVault.utxo.input.txHash}#${searchedVault.utxo.input.outputIndex}`
+              )}
               onTopUp={handleTopUp}
               onCancel={
                 myVaults.some((v) => v.memberId === searchedVault.memberId)

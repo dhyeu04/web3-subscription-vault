@@ -25,6 +25,7 @@ export default function HomePage() {
     nowMs,
     loading,
     busyAction,
+    pendingUtxoKeys,
     notification,
     clearNotification,
     refreshChainData,
@@ -118,9 +119,11 @@ export default function HomePage() {
             provider={env.provider}
             config={env.config}
             oracle={oracle}
+            allVaults={vaults}
             myVaults={myVaults}
             nowMs={nowMs}
             busyAction={busyAction}
+            pendingUtxoKeys={pendingUtxoKeys}
             runProtectedTx={runProtectedTx}
           />
         ) : (
@@ -130,6 +133,7 @@ export default function HomePage() {
             vaults={vaults}
             nowMs={nowMs}
             busyAction={busyAction}
+            pendingUtxoKeys={pendingUtxoKeys}
             runProtectedTx={runProtectedTx}
           />
         )}

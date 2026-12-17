@@ -821,3 +821,181 @@ test cancel_fails_when_not_burning_user_nft() {
     tx,
   )
 }
+
+// ─── ADDITIONAL SECURITY & DOUBLE SATISFACTION ATTACK TESTS ─────────────────
+
+test single_charge_fails_double_satisfaction_two_vault_inputs() {
+  // Attack: Spends 2 Vault inputs in SingleCharge while paying only 1 fee (10 ADA) to Provider
+  let ref1 = mock_utxo_ref(6, 0)
+  let ref2 = mock_utxo_ref(6, 1)
+  let old_due = t0 + cycle_duration
+  let valid_from = old_due
+  let valid_to = old_due + 60_000
+  let new_due = valid_to + cycle_duration
+
+  let d1_old = expected_vault_datum(1, 1, old_due)
+  let d2_old = expected_vault_datum(2, 1, old_due)
+  let d1_data: Data = d1_old
+
+  let tx =
+    mocktail_tx()
+      |> invalid_before(True, valid_from)
+      |> invalid_hereafter(True, valid_to)
+      |> tx_in(True, ref1.transaction_id, ref1.output_index, vault_val(1, 25_000_000), vault_addr)
+      |> tx_in_inline_datum(True, d1_old)
+      |> tx_in(True, ref2.transaction_id, ref2.output_index, vault_val(2, 25_000_000), vault_addr)
+      |> tx_in_inline_datum(True, d2_old)
+      |> tx_out(True, vault_addr, vault_val(1, 15_000_000))
+      |> tx_out_inline_datum(True, expected_vault_datum(1, 2, new_due))
+      |> tx_out(True, provider_addr, from_lovelace(10_000_000))
+      |> required_signer_hash(True, provider_pkh)
+      |> complete()
+
+  !subscription_vault.subscription_vault.spend(
+    oracle_policy,
+    provider_addr,
+    cycle_duration,
+    base_fee,
+    Some(d1_data),
+    SingleCharge,
+    ref1,
+    tx,
+  )
+}
+
+test single_charge_fails_late_backcharge_cheat() fail {
+  // Attack: Provider charges 30 min late and tries setting new_next_due = old_due + 10 min
+  // (still in the past) so they could immediately back-charge missed cycles
+  let vault_ref = mock_utxo_ref(6, 2)
+  let old_due = t0 + cycle_duration
+  let valid_from = old_due + 1_800_000
+  let valid_to = valid_from + 60_000
+  let cheated_due = old_due + cycle_duration
+
+  let old_datum = expected_vault_datum(1, 1, old_due)
+  let cheated_datum = expected_vault_datum(1, 2, cheated_due)
+  let datum_data: Data = old_datum
+
+  let tx =
+    mocktail_tx()
+      |> invalid_before(True, valid_from)
+      |> invalid_hereafter(True, valid_to)
+      |> tx_in(True, vault_ref.transaction_id, vault_ref.output_index, vault_val(1, 30_000_000), vault_addr)
+      |> tx_in_inline_datum(True, old_datum)
+      |> tx_out(True, vault_addr, vault_val(1, 20_000_000))
+      |> tx_out_inline_datum(True, cheated_datum)
+      |> tx_out(True, provider_addr, from_lovelace(10_000_000))
+      |> required_signer_hash(True, provider_pkh)
+      |> complete()
+
+  subscription_vault.subscription_vault.spend(
+    oracle_policy,
+    provider_addr,
+    cycle_duration,
+    base_fee,
+    Some(datum_data),
+    SingleCharge,
+    vault_ref,
+    tx,
+  )
+}
+
+test single_charge_fails_when_overcharging_gold_discount() fail {
+  // Attack: Cycle 6 is Gold (8 ADA), Provider tries taking 9 ADA (Silver rate) instead of 8 ADA
+  let vault_ref = mock_utxo_ref(6, 3)
+  let old_due = t0 + cycle_duration
+  let valid_from = old_due
+  let valid_to = old_due + 60_000
+  let new_due = valid_to + cycle_duration
+
+  let old_datum = expected_vault_datum(1, 5, old_due)
+  let new_datum = expected_vault_datum(1, 6, new_due)
+  let datum_data: Data = old_datum
+
+  let tx =
+    mocktail_tx()
+      |> invalid_before(True, valid_from)
+      |> invalid_hereafter(True, valid_to)
+      |> tx_in(True, vault_ref.transaction_id, vault_ref.output_index, vault_val(1, 20_000_000), vault_addr)
+      |> tx_in_inline_datum(True, old_datum)
+      // Left 11 ADA instead of 12 ADA (overcharged by 1 ADA)
+      |> tx_out(True, vault_addr, vault_val(1, 11_000_000))
+      |> tx_out_inline_datum(True, new_datum)
+      |> tx_out(True, provider_addr, from_lovelace(9_000_000))
+      |> required_signer_hash(True, provider_pkh)
+      |> complete()
+
+  subscription_vault.subscription_vault.spend(
+    oracle_policy,
+    provider_addr,
+    cycle_duration,
+    base_fee,
+    Some(datum_data),
+    SingleCharge,
+    vault_ref,
+    tx,
+  )
+}
+
+test topup_fails_double_satisfaction_two_vault_inputs() {
+  // Attack: Spends 2 Vault inputs in a single TopUp tx to drain one Vault into another
+  let ref1 = mock_utxo_ref(6, 4)
+  let ref2 = mock_utxo_ref(6, 5)
+  let d1 = expected_vault_datum(1, 1, t0 + cycle_duration)
+  let d2 = expected_vault_datum(2, 1, t0 + cycle_duration)
+  let d1_data: Data = d1
+
+  let tx =
+    mocktail_tx()
+      |> tx_in(True, ref1.transaction_id, ref1.output_index, vault_val(1, 15_000_000), vault_addr)
+      |> tx_in_inline_datum(True, d1)
+      |> tx_in(True, ref2.transaction_id, ref2.output_index, vault_val(2, 15_000_000), vault_addr)
+      |> tx_in_inline_datum(True, d2)
+      |> tx_out(True, vault_addr, vault_val(1, 25_000_000))
+      |> tx_out_inline_datum(True, d1)
+      |> complete()
+
+  !subscription_vault.subscription_vault.spend(
+    oracle_policy,
+    provider_addr,
+    cycle_duration,
+    base_fee,
+    Some(d1_data),
+    TopUp,
+    ref1,
+    tx,
+  )
+}
+
+test cancel_fails_with_fake_policy_user_nft() {
+  // Attack: Attacker burns a counterfeit (222) Member #1 NFT under a fake policy ID
+  let fake_policy = mock_policy_id(99)
+  let vault_ref = mock_utxo_ref(6, 6)
+  let fake_user_ref = mock_utxo_ref(6, 7)
+  let old_datum = expected_vault_datum(1, 2, t0 + cycle_duration)
+  let datum_data: Data = old_datum
+
+  let fake_nft_val =
+    from_lovelace(2_000_000) |> add(fake_policy, user_asset_name(1), 1)
+
+  let tx =
+    mocktail_tx()
+      |> tx_in(True, vault_ref.transaction_id, vault_ref.output_index, vault_val(1, 20_000_000), vault_addr)
+      |> tx_in_inline_datum(True, old_datum)
+      |> tx_in(True, fake_user_ref.transaction_id, fake_user_ref.output_index, fake_nft_val, helper_addr)
+      |> mint(True, -1, vault_policy, ref_asset_name(1))
+      |> mint(True, -1, fake_policy, user_asset_name(1))
+      |> tx_out(True, helper_addr, from_lovelace(21_500_000))
+      |> complete()
+
+  !subscription_vault.subscription_vault.spend(
+    oracle_policy,
+    provider_addr,
+    cycle_duration,
+    base_fee,
+    Some(datum_data),
+    Cancel,
+    vault_ref,
+    tx,
+  )
+}

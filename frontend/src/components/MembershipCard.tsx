@@ -4,8 +4,12 @@ import { useState } from "react";
 import {
   AlertCircle,
   Award,
+  ChevronDown,
+  ChevronUp,
   Clock,
+  Code2,
   Coins,
+  Loader2,
   PlusCircle,
   Sparkles,
   Trash2,
@@ -13,6 +17,7 @@ import {
 import {
   formatAda,
   formatCountdown,
+  parseVaultDatum,
   type SubscriptionVault,
 } from "@subvault/offchain";
 
@@ -21,6 +26,7 @@ interface MembershipCardProps {
   nowMs: number;
   isOwner: boolean;
   busyAction: string | null;
+  isPending?: boolean;
   onTopUp: (vault: SubscriptionVault, addedAda: number) => Promise<void>;
   onCancel?: (vault: SubscriptionVault) => Promise<void>;
 }
@@ -54,17 +60,29 @@ export function MembershipCard({
   nowMs,
   isOwner,
   busyAction,
+  isPending = false,
   onTopUp,
   onCancel,
 }: MembershipCardProps) {
   const [topUpAda, setTopUpAda] = useState("20");
   const [confirmCancel, setConfirmCancel] = useState(false);
+  const [showMetadata, setShowMetadata] = useState(false);
 
   const style = TIER_STYLES[vault.currentTier.name];
   const remainingMs = vault.nextDue - nowMs;
   const isDue = remainingMs <= 0;
   const isLowBalance = vault.lovelace < vault.minRequiredLovelace;
-  const isBusy = busyAction !== null;
+  const isBusy = busyAction !== null || isPending;
+
+  const parsedMeta = showMetadata
+    ? (() => {
+        try {
+          return parseVaultDatum(vault.rawDatumCbor);
+        } catch {
+          return null;
+        }
+      })()
+    : null;
 
   // Progress towards next tier (Bronze: 1..2 -> 3, Silver: 3..5 -> 6, Gold: 100%)
   const tierProgressPct =
@@ -184,6 +202,16 @@ export function MembershipCard({
         </div>
       </div>
 
+      {/* Pending Block Confirmation Notice */}
+      {isPending && (
+        <div className="mt-3 flex items-center gap-2 rounded-xl border border-sky-500/35 bg-sky-500/15 px-3 py-2 text-xs text-sky-200">
+          <Loader2 className="h-4 w-4 shrink-0 animate-spin text-sky-300" />
+          <span>
+            Giao dịch vừa gửi đang chờ xác nhận block trên Cardano Preprod (~20s). Các nút tạm khóa để tránh bấm đúp UTxO cũ.
+          </span>
+        </div>
+      )}
+
       {/* Low Balance Warning */}
       {isLowBalance && (
         <div className="mt-3 flex items-center gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
@@ -194,6 +222,32 @@ export function MembershipCard({
           </span>
         </div>
       )}
+
+      {/* Collapsible On-Chain CIP-68 Metadata Inspector */}
+      <div className="mt-3">
+        <button
+          type="button"
+          onClick={() => setShowMetadata((s) => !s)}
+          className="flex items-center gap-1.5 text-[11px] font-medium text-slate-400 transition hover:text-sky-300"
+        >
+          <Code2 className="h-3.5 w-3.5" />
+          <span>CIP-68 On-Chain Metadata (Ref 100 / User 222)</span>
+          {showMetadata ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+        </button>
+        {showMetadata && parsedMeta && (
+          <div className="mt-2 rounded-xl border border-white/10 bg-black/40 p-3 font-mono text-[11px] text-slate-300">
+            <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
+              <div><span className="text-slate-500">name:</span> {parsedMeta.name}</div>
+              <div><span className="text-slate-500">tier:</span> {parsedMeta.tier} ({parsedMeta.discount})</div>
+              <div><span className="text-slate-500">paid_cycles:</span> {parsedMeta.paidCycles}</div>
+              <div><span className="text-slate-500">next_due:</span> {parsedMeta.nextDue}</div>
+              <div className="sm:col-span-2 truncate"><span className="text-slate-500">image:</span> {parsedMeta.image}</div>
+              <div className="sm:col-span-2 truncate"><span className="text-slate-500">ref(100):</span> {vault.refAssetUnit}</div>
+              <div className="sm:col-span-2 truncate"><span className="text-slate-500">user(222):</span> {vault.userAssetUnit}</div>
+            </div>
+          </div>
+        )}
+      </div>
 
       {/* Actions: TopUp & Cancel */}
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-white/10 pt-4">

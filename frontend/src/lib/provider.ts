@@ -73,6 +73,23 @@ export function createPreprodTxBuilder(provider: BlockfrostProvider): MeshTxBuil
   });
 }
 
+/**
+ * Fetch Preprod latest block time (ms) with graceful fallback to Date.now().
+ * Protects tx validity bounds against local browser clock drift.
+ */
+export async function getPreprodNowMs(provider: BlockfrostProvider): Promise<number> {
+  try {
+    const latest = await provider.fetchLatestBlock();
+    const blockMs = Number(latest?.time) * 1000;
+    if (Number.isFinite(blockMs) && blockMs > 1_655_769_600_000) {
+      return Math.max(blockMs, Date.now() - 30_000);
+    }
+  } catch {
+    // Fallback to local clock if latest block query fails
+  }
+  return Date.now();
+}
+
 export function preprodExplorerTxUrl(txHash: string): string {
   return `https://preprod.cardanoscan.io/transaction/${txHash}`;
 }

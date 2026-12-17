@@ -21,7 +21,7 @@ export const MIN_VAULT_LOVELACE = 2_000_000n; // 2 ADA (covers CIP-68 continuing
 export const MIN_ORACLE_LOVELACE = 2_000_000n;
 export const MIN_USER_NFT_LOVELACE = 2_000_000n;
 export const MAX_TX_VALIDITY_WINDOW_MS = 180_000; // 3 minutes on-chain cap
-export const DEFAULT_TX_TTL_MS = 60_000; // 60 seconds default validity window
+export const DEFAULT_TX_TTL_MS = 160_000; // 160s validity window (safe for slow Preprod blocks, <= 180s on-chain cap)
 
 export const ORACLE_TOKEN_NAME = "SUB_ORACLE";
 export const ORACLE_TOKEN_NAME_HEX = stringToHex(ORACLE_TOKEN_NAME);
